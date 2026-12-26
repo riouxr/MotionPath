@@ -7,6 +7,6 @@ It will generate the path on the entire timeline uless you turn off the Timeline
 
 You can change to radius of the dots. You can also change the color per path.
 
-Simple select the bone, empty, vertex or object then press on the corresponding button to generate the path. Reset will delete them all.
+Simply select the bones (Pose Mode), vertices (Edit Mode) or objects and empties (Object Mode), then press **Create Motion Path**. The addon detects what you have selected from the current mode. Reset will delete them all.
 
 You can see the video here for more information: https://www.youtube.com/watch?v=lR8JgtDh-QI

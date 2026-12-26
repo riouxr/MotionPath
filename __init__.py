@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Motion‑Path Creator",
     "author": "Blender Bob",
-    "version": (2, 0, 4),
+    "version": (2, 2, 0),
     "blender": (4, 2, 0),
     "description": "Create object / bone / vertex motion paths with coloured icospheres",
     "category": "Animation",
@@ -122,6 +122,30 @@ def resize_icospheres(context):
     for obj in context.scene.objects:
         if obj.get("motion_path_addon_sphere"):
             obj.scale = (radius, radius, radius)
+
+
+def bone_is_selected(arm, bone):
+    """Bone selection moved from Bone to PoseBone in Blender 5.0."""
+    if hasattr(bone, "select"):
+        return bone.select
+    pbone = arm.pose.bones.get(bone.name)
+    return bool(pbone and pbone.select)
+
+
+def iter_action_fcurves(action):
+    """All F-Curves of an action, for both legacy and layered (4.4+/5.0) actions."""
+    if hasattr(action, "layers"):
+        for layer in action.layers:
+            for strip in layer.strips:
+                for bag in getattr(strip, "channelbags", ()):
+                    yield from bag.fcurves
+    elif hasattr(action, "fcurves"):
+        yield from action.fcurves
+
+
+def bone_name_from_path(path):
+    """Bone paths are named '<armature>_<bone>.MP_B'; armature names may contain underscores."""
+    return path.name[len(path.object_name) + 1:].rsplit(".MP_", 1)[0]
 
 
 def set_selectable(obj, state: bool):
@@ -362,7 +386,7 @@ class OBJECT_OT_RefreshAllPaths(bpy.types.Operator):
                     continue
 
                 try:
-                    bone_name = path.name.split("_", 1)[1].rsplit(".MP_", 1)[0]
+                    bone_name = bone_name_from_path(path)
                 except Exception as e:
                     self.report({'WARNING'}, f"Could not parse bone name from '{path.name}': {e}")
                     continue
@@ -483,7 +507,7 @@ class OBJECT_OT_CreateBonePath(bpy.types.Operator):
         count = 0
         for obj in context.selected_objects:
             if obj.type == 'ARMATURE':
-                count += sum(1 for bone in obj.data.bones if bone.select)
+                count += sum(1 for bone in obj.data.bones if bone_is_selected(obj, bone))
         return count
 
     def invoke(self, context, event):
@@ -512,7 +536,7 @@ class OBJECT_OT_CreateBonePath(bpy.types.Operator):
             bpy.ops.object.mode_set(mode='POSE')
 
             for bone in arm.data.bones:
-                if not bone.select:
+                if not bone_is_selected(arm, bone):
                     continue
 
                 path_name = f"{arm.name}_{bone.name}.MP_B"
@@ -531,6 +555,38 @@ class OBJECT_OT_CreateBonePath(bpy.types.Operator):
             return {'CANCELLED'}
 
         return {'FINISHED'}
+
+
+class OBJECT_OT_CreatePathAuto(bpy.types.Operator):
+    """Create a motion path for whatever is selected: objects in Object Mode, bones in Pose Mode, vertices in Edit Mode"""
+    bl_idname = "motionpath.create"
+    bl_label = "Create Motion Path"
+
+    @staticmethod
+    def target_operator(context):
+        mode = context.mode
+        if mode == 'EDIT_MESH':
+            return bpy.ops.motionpath.vertex
+        if mode == 'POSE':
+            return bpy.ops.motionpath.bone
+        if mode == 'OBJECT':
+            return bpy.ops.motionpath.object
+        return None
+
+    def invoke(self, context, event):
+        op = self.target_operator(context)
+        if op is None:
+            self.report({'WARNING'}, "Select objects (Object Mode), bones (Pose Mode) or vertices (Edit Mode)")
+            return {'CANCELLED'}
+        # INVOKE_DEFAULT keeps the "more than 10" confirmation dialogs working
+        return op('INVOKE_DEFAULT')
+
+    def execute(self, context):
+        op = self.target_operator(context)
+        if op is None:
+            self.report({'WARNING'}, "Select objects (Object Mode), bones (Pose Mode) or vertices (Edit Mode)")
+            return {'CANCELLED'}
+        return op()
 
 
 class OBJECT_OT_DeletePath(bpy.types.Operator):
@@ -723,7 +779,7 @@ class OBJECT_OT_RefreshPath(bpy.types.Operator):
 
         elif path.source_type == 'bone':
             try:
-                bone_name = path.name.split("_", 1)[1].rsplit(".MP_", 1)[0]
+                bone_name = bone_name_from_path(path)
             except:
                 self.report({'WARNING'}, f"Invalid bone path name: {path.name}")
                 return {'CANCELLED'}
@@ -756,7 +812,7 @@ class OBJECT_OT_ToggleKeyframeOnlyMarkers(bpy.types.Operator):
             path.show_markers = True
             keyframes = set()
             if obj.animation_data and obj.animation_data.action:
-                for fcu in obj.animation_data.action.fcurves:
+                for fcu in iter_action_fcurves(obj.animation_data.action):
                     keyframes.update(int(k.co.x) for k in fcu.keyframe_points)
 
             for m in markers:
@@ -798,9 +854,9 @@ class VIEW3D_PT_MotionPathPanel(bpy.types.Panel):
         else:
             layout.prop(s, "marker_step")
 
-        layout.operator("motionpath.object", icon='OBJECT_DATA')
-        layout.operator("motionpath.vertex", icon='VERTEXSEL')
-        layout.operator("motionpath.bone", icon='BONE_DATA')
+        # One button: the source type is detected from the current mode
+        mode_icon = {'EDIT_MESH': 'VERTEXSEL', 'POSE': 'BONE_DATA'}.get(ctx.mode, 'OBJECT_DATA')
+        layout.operator("motionpath.create", icon=mode_icon)
         layout.prop(s, "icosphere_radius")
 
         if s.paths:
@@ -832,6 +888,7 @@ classes = (
     OBJECT_OT_CreateObjectPath,
     OBJECT_OT_CreateVertexPath,
     OBJECT_OT_CreateBonePath,
+    OBJECT_OT_CreatePathAuto,
     OBJECT_OT_DeletePath,
     OBJECT_OT_ToggleLock,
     OBJECT_OT_ToggleMarkers,
